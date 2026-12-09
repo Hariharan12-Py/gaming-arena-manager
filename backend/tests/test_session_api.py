@@ -265,3 +265,79 @@ def test_prepaid_remaining_unsupported_for_postpaid(client):
     sid = created.json()["session_id"]
     assert api.get(f"/api/sessions/{sid}/remaining").status_code == 409
     assert api.get("/api/sessions/999999/remaining").status_code == 404
+
+
+def test_prepaid_extension_updates_balance_and_bill_without_duplicate_payment(client):
+    api, base, monkeypatch = client
+    started = api.post("/api/sessions/prepaid/start", json={
+        "station_id": 1, "duration_minutes": 30, "payment_method": "CASH",
+        "payment_confirmed": True, "idempotency_key": "prepaid-first-123",
+    })
+    assert started.status_code == 201, started.text
+    sid = started.json()["session_id"]
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=25))
+    request = {
+        "additional_minutes": 30, "payment_method": "UPI",
+        "payment_confirmed": True, "idempotency_key": "prepaid-extra-123",
+    }
+    extended = api.post(f"/api/sessions/{sid}/extend", json=request)
+    assert extended.status_code == 200, extended.text
+    assert extended.json()["added_minutes"] == 30
+    assert Decimal(extended.json()["added_charge"]) == Decimal("40.00")
+    assert extended.json()["total_purchased_seconds"] == 3600
+    assert Decimal(extended.json()["total_prepaid_amount"]) == Decimal("80.00")
+    assert api.post(f"/api/sessions/{sid}/extend", json=request).status_code == 409
+
+    remaining = api.get(f"/api/sessions/{sid}/remaining")
+    assert remaining.status_code == 200
+    assert remaining.json()["remaining_seconds"] == 2100
+    assert Decimal(remaining.json()["prepaid_amount"]) == Decimal("80.00")
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=40))
+    ended = api.post(f"/api/sessions/{sid}/end")
+    assert ended.status_code == 200, ended.text
+    assert Decimal(ended.json()["grand_total"]) == Decimal("80.00")
+    assert ended.json()["payment_status"] == "RECORDED"
+    assert api.post(f"/api/sessions/{sid}/extend", json={
+        **request, "idempotency_key": "after-ending-123",
+    }).status_code == 409
+
+
+def test_prepaid_extension_on_paused_session_preserves_pause(client):
+    api, base, monkeypatch = client
+    started = api.post("/api/sessions/prepaid/start", json={
+        "station_id": 1, "duration_minutes": 30, "payment_method": "CASH",
+        "payment_confirmed": True, "idempotency_key": "pause-first-1234",
+    })
+    assert started.status_code == 201, started.text
+    sid = started.json()["session_id"]
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=10))
+    assert api.post(f"/api/sessions/{sid}/pause").status_code == 200
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=50))
+    extended = api.post(f"/api/sessions/{sid}/extend", json={
+        "additional_minutes": 15, "payment_method": "CARD",
+        "payment_confirmed": True, "idempotency_key": "paused-extra-123",
+    })
+    assert extended.status_code == 200, extended.text
+    assert extended.json()["status"] == "PAUSED"
+    assert Decimal(extended.json()["added_charge"]) == Decimal("20.00")
+    remaining = api.get(f"/api/sessions/{sid}/remaining").json()
+    assert remaining["status"] == "PAUSED"
+    assert remaining["remaining_seconds"] == 2100
+
+
+def test_prepaid_extension_rejects_unconfirmed_or_postpaid(client):
+    api, _, _ = client
+    sid = api.post("/api/sessions/start", json={"station_id": 1}).json()["session_id"]
+    request = {
+        "additional_minutes": 30, "payment_method": "CASH",
+        "payment_confirmed": True, "idempotency_key": "postpaid-extra-123",
+    }
+    assert api.post(f"/api/sessions/{sid}/extend", json=request).status_code == 409
+    assert api.post("/api/sessions/999999/extend", json=request).status_code == 404
+    assert api.post(f"/api/sessions/{sid}/extend", json={
+        **request, "payment_confirmed": False
+    }).status_code == 422
+    assert api.post(f"/api/sessions/{sid}/extend", json={
+        **request, "additional_minutes": 0
+    }).status_code == 422
