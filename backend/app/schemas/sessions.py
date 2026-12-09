@@ -45,3 +45,21 @@ class EndedSession(BaseModel):
     gaming_charge: Decimal
     grand_total: Decimal
     payment_status: Literal["UNPAID"] = "UNPAID"
+
+
+class PrepaidQuoteRequest(BaseModel):
+    station_id: int = Field(gt=0)
+    player_count: int = Field(default=1, ge=1, le=16)
+    duration_minutes: int = Field(ge=1, le=1440, description="1 to 1440 minutes")
+
+
+class PrepaidQuote(BaseModel):
+    station_id: int
+    station_code: str
+    player_count: int
+    duration_minutes: int
+    hourly_rate: Decimal
+    quoted_amount: Decimal
+    currency: Literal["INR"] = "INR"
+    payment_collected: Literal[False] = False
+    session_started: Literal[False] = False
