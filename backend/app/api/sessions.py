@@ -1,6 +1,6 @@
 """Start and list *development-only* postpaid sessions.
 
-Deliberately limited: no billing checkout, prepaid, pause/resume or authentication.
+Deliberately limited: no payment collection, prepaid, transfer or authentication.
 Access is restricted to the same PC until login/roles are implemented.
 """
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -113,7 +113,7 @@ def active_sessions(db: Session = Depends(get_db)):
               & (Station.centre_id == SessionSegment.centre_id))
         .where(
             VisitSession.centre_id == centre.id,
-            VisitSession.status == "ACTIVE",
+            VisitSession.status.in_(("ACTIVE", "PAUSED")),
             SessionSegment.ended_at.is_(None),
         )
         .order_by(VisitSession.id)
@@ -173,7 +173,7 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
                 SessionSegment.ended_at.is_(None),
             ).with_for_update()
         )
-        if visit is None or station is None or segment is None or visit.status != "ACTIVE":
+        if visit is None or station is None or segment is None or visit.status not in ("ACTIVE", "PAUSED"):
             raise HTTPException(409, "Session is not active or is already ending")
         if visit.billing_mode != "POSTPAID":
             raise HTTPException(409, "Only postpaid test sessions can be ended currently")
@@ -182,13 +182,22 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
         elapsed = now - segment.started_at
         if elapsed.total_seconds() < 0:
             raise HTTPException(409, "Server time is earlier than session start; check system clock")
-        seconds = elapsed.days * 86400 + elapsed.seconds
-        # Explicitly use *active* seconds: pause/resume is not implemented yet.
-        # Later, end-session will bill all completed segments, not just one.
+        paused_seconds = segment.total_paused_seconds
+        if segment.paused_at is not None:
+            ongoing_pause = (now - segment.paused_at).total_seconds()
+            if ongoing_pause < 0:
+                raise HTTPException(409, "Server time is earlier than pause time")
+            paused_seconds += int(ongoing_pause)
+        total_seconds = int(elapsed.total_seconds())
+        seconds = total_seconds - paused_seconds
+        if seconds < 0:
+            raise HTTPException(409, "Paused time exceeds session duration")
         bill = calculate_gaming_charge([
             ChargeableSegment(seconds, segment.applied_hourly_rate)
         ])
 
+        segment.total_paused_seconds = paused_seconds
+        segment.paused_at = None
         segment.ended_at = now
         segment.billable_seconds = seconds
         segment.segment_charge = bill.amount
@@ -212,6 +221,100 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
             billable_seconds=seconds, hourly_rate=segment.applied_hourly_rate,
             gaming_charge=bill.amount, grand_total=bill.amount,
             payment_status="UNPAID",
+        )
+    except Exception:
+        db.rollback()
+        raise
+
+
+def locked_open_session(db: Session, centre_id: int, session_id: int):
+    """Lock station before visit/segment; retain occupancy during pause."""
+    station_id = db.scalar(
+        select(SessionSegment.station_id)
+        .where(
+            SessionSegment.centre_id == centre_id,
+            SessionSegment.session_id == session_id,
+            SessionSegment.ended_at.is_(None),
+        ).limit(1)
+    )
+    if station_id is None:
+        found = db.scalar(select(VisitSession.id).where(
+            VisitSession.centre_id == centre_id, VisitSession.id == session_id
+        ))
+        raise HTTPException(409 if found else 404,
+                            "Session has no open segment" if found else "Session not found")
+    station = db.scalar(select(Station).where(
+        Station.centre_id == centre_id, Station.id == station_id
+    ).with_for_update())
+    visit = db.scalar(select(VisitSession).where(
+        VisitSession.centre_id == centre_id, VisitSession.id == session_id
+    ).with_for_update())
+    segment = db.scalar(select(SessionSegment).where(
+        SessionSegment.centre_id == centre_id,
+        SessionSegment.session_id == session_id,
+        SessionSegment.station_id == station_id,
+        SessionSegment.ended_at.is_(None),
+    ).with_for_update())
+    if station is None or visit is None or segment is None:
+        raise HTTPException(409, "Session is no longer on the selected station")
+    return visit, segment, station
+
+
+@router.post("/{session_id}/pause", response_model=SessionSummary)
+def pause_session(session_id: int, db: Session = Depends(get_db)):
+    """Freeze billable time but keep the station reserved."""
+    centre = current_centre(db)
+    try:
+        visit, segment, station = locked_open_session(db, centre.id, session_id)
+        if visit.status != "ACTIVE" or segment.paused_at is not None:
+            raise HTTPException(409, "Only active sessions can be paused")
+        now = utc_now()
+        if now < segment.started_at:
+            raise HTTPException(409, "Server clock moved backwards")
+        segment.paused_at = now
+        visit.status = "PAUSED"
+        db.add(SessionEvent(
+            centre_id=centre.id, session_id=visit.id,
+            event_type="PAUSE", metadata_json={"station_id": station.id},
+            occurred_at=now,
+        ))
+        db.commit()
+        return SessionSummary(
+            session_id=visit.id, station_id=station.id,
+            station_code=station.station_code, status="PAUSED",
+            started_at=segment.started_at, hourly_rate=segment.applied_hourly_rate,
+            player_count=segment.player_count,
+        )
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.post("/{session_id}/resume", response_model=SessionSummary)
+def resume_session(session_id: int, db: Session = Depends(get_db)):
+    """Accumulate elapsed pause time and resume billing."""
+    centre = current_centre(db)
+    try:
+        visit, segment, station = locked_open_session(db, centre.id, session_id)
+        if visit.status != "PAUSED" or segment.paused_at is None:
+            raise HTTPException(409, "Only paused sessions can be resumed")
+        now = utc_now()
+        paused = (now - segment.paused_at).total_seconds()
+        if paused < 0:
+            raise HTTPException(409, "Server clock moved backwards")
+        segment.total_paused_seconds += int(paused)
+        segment.paused_at = None
+        visit.status = "ACTIVE"
+        db.add(SessionEvent(
+            centre_id=centre.id, session_id=visit.id, event_type="RESUME",
+            metadata_json={"station_id": station.id}, occurred_at=now,
+        ))
+        db.commit()
+        return SessionSummary(
+            session_id=visit.id, station_id=station.id,
+            station_code=station.station_code, status="ACTIVE",
+            started_at=segment.started_at, hourly_rate=segment.applied_hourly_rate,
+            player_count=segment.player_count,
         )
     except Exception:
         db.rollback()
