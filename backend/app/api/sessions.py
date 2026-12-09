@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from app.api.stations import current_centre
 from app.database.session import get_db
 from app.models.core import PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
-from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary
+from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession
+from app.services.billing import ChargeableSegment, calculate_gaming_charge
 
 router = APIRouter(prefix="/api/sessions", tags=["Sessions (development only)"])
 
@@ -126,3 +127,92 @@ def active_sessions(db: Session = Depends(get_db)):
         )
         for s, seg, station in rows
     ]
+
+
+@router.post("/{session_id}/end", response_model=EndedSession)
+def end_session(session_id: int, db: Session = Depends(get_db)):
+    """Stop gameplay, calculate the test bill, and free the station.
+
+    This does NOT record or collect a payment. Existing time-based test sessions
+    may have been running for a long time: use only for development.
+    """
+    centre = current_centre(db)
+    try:
+        # Discover the station, then lock it first, matching the start endpoint's
+        # locking order. Re-check everything under the locks.
+        station_id = db.scalar(
+            select(SessionSegment.station_id)
+            .where(SessionSegment.centre_id == centre.id,
+                   SessionSegment.session_id == session_id,
+                   SessionSegment.ended_at.is_(None))
+            .limit(1)
+        )
+        if station_id is None:
+            exists = db.scalar(select(VisitSession.status).where(
+                VisitSession.centre_id == centre.id, VisitSession.id == session_id
+            ))
+            if exists is None:
+                raise HTTPException(404, "Session not found")
+            raise HTTPException(409, "Session has no open playing segment")
+
+        station = db.scalar(
+            select(Station).where(
+                Station.centre_id == centre.id, Station.id == station_id
+            ).with_for_update()
+        )
+        visit = db.scalar(
+            select(VisitSession).where(
+                VisitSession.centre_id == centre.id, VisitSession.id == session_id
+            ).with_for_update()
+        )
+        segment = db.scalar(
+            select(SessionSegment).where(
+                SessionSegment.centre_id == centre.id,
+                SessionSegment.session_id == session_id,
+                SessionSegment.station_id == station_id,
+                SessionSegment.ended_at.is_(None),
+            ).with_for_update()
+        )
+        if visit is None or station is None or segment is None or visit.status != "ACTIVE":
+            raise HTTPException(409, "Session is not active or is already ending")
+        if visit.billing_mode != "POSTPAID":
+            raise HTTPException(409, "Only postpaid test sessions can be ended currently")
+
+        now = utc_now()
+        elapsed = now - segment.started_at
+        if elapsed.total_seconds() < 0:
+            raise HTTPException(409, "Server time is earlier than session start; check system clock")
+        seconds = elapsed.days * 86400 + elapsed.seconds
+        # Explicitly use *active* seconds: pause/resume is not implemented yet.
+        # Later, end-session will bill all completed segments, not just one.
+        bill = calculate_gaming_charge([
+            ChargeableSegment(seconds, segment.applied_hourly_rate)
+        ])
+
+        segment.ended_at = now
+        segment.billable_seconds = seconds
+        segment.segment_charge = bill.amount
+        visit.ended_at = now
+        visit.status = "COMPLETED"  # Gameplay ended; NOT evidence of payment.
+        visit.station_subtotal = bill.amount
+        visit.grand_total = bill.amount
+        db.add(SessionEvent(
+            centre_id=centre.id,
+            session_id=visit.id,
+            event_type="COMPLETE",
+            metadata_json={"station_id": station.id, "billable_seconds": seconds,
+                           "payment_recorded": False},
+            occurred_at=now,
+        ))
+        db.commit()
+        return EndedSession(
+            session_id=visit.id, station_id=station.id,
+            station_code=station.station_code, status="COMPLETED",
+            started_at=segment.started_at, ended_at=now,
+            billable_seconds=seconds, hourly_rate=segment.applied_hourly_rate,
+            gaming_charge=bill.amount, grand_total=bill.amount,
+            payment_status="UNPAID",
+        )
+    except Exception:
+        db.rollback()
+        raise
