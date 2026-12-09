@@ -193,3 +193,75 @@ def test_prepaid_quote_rejects_invalid_duration_and_occupied_station(client):
     assert api.post("/api/sessions/prepaid/quote", json={
         "station_id": 1, "duration_minutes": 30
     }).status_code == 409
+
+
+def test_prepaid_payment_start_countdown_pause_resume_and_end(client):
+    api, base, monkeypatch = client
+    request = {
+        "station_id": 1, "player_count": 1, "duration_minutes": 60,
+        "payment_method": "CASH", "payment_confirmed": True,
+        "idempotency_key": "cash-test-unique-001",
+    }
+    start = api.post("/api/sessions/prepaid/start", json=request)
+    assert start.status_code == 201, start.text
+    sid = start.json()["session_id"]
+    assert Decimal(start.json()["prepaid_amount"]) == Decimal("80.00")
+    assert start.json()["payment_status"] == "RECORDED"
+    assert api.post("/api/sessions/prepaid/start", json=request).status_code == 409
+    assert len(api.get("/api/sessions/active").json()) == 1
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=20))
+    remaining = api.get(f"/api/sessions/{sid}/remaining")
+    assert remaining.status_code == 200, remaining.text
+    assert remaining.json()["remaining_seconds"] == 2400
+    assert remaining.json()["expired"] is False
+    assert api.post(f"/api/sessions/{sid}/pause").status_code == 200
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=35))
+    paused = api.get(f"/api/sessions/{sid}/remaining")
+    assert paused.json()["remaining_seconds"] == 2400
+    assert paused.json()["status"] == "PAUSED"
+    assert api.post(f"/api/sessions/{sid}/resume").status_code == 200
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: base + timedelta(minutes=76))
+    expired = api.get(f"/api/sessions/{sid}/remaining")
+    assert expired.status_code == 200
+    assert expired.json()["remaining_seconds"] == 0
+    assert expired.json()["expired"] is True
+    # Expiry is only an alert, NOT a remote shutdown or automatic charge.
+    assert len(api.get("/api/sessions/active").json()) == 1
+
+    end = api.post(f"/api/sessions/{sid}/end")
+    assert end.status_code == 200, end.text
+    assert end.json()["payment_status"] == "RECORDED"
+    assert Decimal(end.json()["grand_total"]) == Decimal("80.00")
+    assert end.json()["billable_seconds"] == 3660
+    assert api.get("/api/sessions/active").json() == []
+
+
+def test_prepaid_payment_confirmation_and_duration_required(client):
+    api, base, _ = client
+    request = {
+        "station_id": 1, "duration_minutes": 30,
+        "payment_method": "UPI", "payment_confirmed": False,
+        "idempotency_key": "upi-duplicate-checked-001",
+    }
+    assert api.post("/api/sessions/prepaid/start", json=request).status_code == 422
+    request["payment_confirmed"] = True
+    request["duration_minutes"] = 0
+    assert api.post("/api/sessions/prepaid/start", json=request).status_code == 422
+    request["duration_minutes"] = 30
+    created = api.post("/api/sessions/prepaid/start", json=request)
+    assert created.status_code == 201, created.text
+    # Reusing a payment key on a DIFFERENT station/duration is still forbidden.
+    request["duration_minutes"] = 45
+    assert api.post("/api/sessions/prepaid/start", json=request).status_code == 409
+    assert api.post("/api/sessions/start", json={"station_id": 1}).status_code == 409
+
+
+def test_prepaid_remaining_unsupported_for_postpaid(client):
+    api, _, _ = client
+    created = api.post("/api/sessions/start", json={"station_id": 1})
+    sid = created.json()["session_id"]
+    assert api.get(f"/api/sessions/{sid}/remaining").status_code == 409
+    assert api.get("/api/sessions/999999/remaining").status_code == 404
