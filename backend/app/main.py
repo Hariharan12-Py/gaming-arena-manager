@@ -11,11 +11,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.stations import router as stations_router
+from app.api.sessions import router as sessions_router
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 
-app = FastAPI(title="Gaming Arena Manager", version="0.3.0")
+app = FastAPI(title="Gaming Arena Manager", version="0.4.0")
 app.include_router(stations_router)
+app.include_router(sessions_router)
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
 
 
