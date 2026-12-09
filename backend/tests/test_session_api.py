@@ -12,7 +12,7 @@ from app.database.base import Base
 from app.database.session import get_db
 from app.main import app
 from app.models.core import GamingCentre, PricingRule, Station
-import app.models  # noqa: F401
+from app import models as _models  # noqa: F401
 import app.api.sessions as session_api
 
 
