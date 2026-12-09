@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.stations import current_centre
 from app.database.session import get_db
 from app.models.core import Payment, PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
-from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote, PrepaidStartRequest, PrepaidStartedSession, PrepaidRemaining
+from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote, PrepaidStartRequest, PrepaidStartedSession, PrepaidRemaining, PrepaidExtensionRequest, PrepaidExtensionResult
 from app.services.billing import ChargeableSegment, calculate_gaming_charge
 
 router = APIRouter(prefix="/api/sessions", tags=["Sessions (development only)"])
@@ -483,3 +483,78 @@ def prepaid_remaining(session_id: int, db: Session = Depends(get_db)):
         expired=remaining == 0, prepaid_amount=visit.grand_total,
         server_time=now,
     )
+
+
+@router.post("/{session_id}/extend", response_model=PrepaidExtensionResult)
+def extend_prepaid_session(
+    session_id: int, payload: PrepaidExtensionRequest,
+    db: Session = Depends(get_db),
+):
+    """Add paid minutes to an existing active/paused prepaid session.
+
+    Snapshots the original session hourly rate; records an independently
+    staff-confirmed offline payment in the same database transaction.
+    """
+    centre = current_centre(db)
+    try:
+        # Lock station before session, matching start/pause/resume/end order.
+        visit, segment, station = locked_open_session(db, centre.id, session_id)
+        if visit.billing_mode != "PREPAID" or visit.status not in ("ACTIVE", "PAUSED"):
+            raise HTTPException(409, "Only running or paused prepaid sessions can be extended")
+        if db.scalar(select(Payment.id).where(
+            Payment.centre_id == centre.id,
+            Payment.idempotency_key == payload.idempotency_key,
+        )) is not None:
+            raise HTTPException(409, "Payment idempotency key already used")
+
+        additional_seconds = payload.additional_minutes * 60
+        if visit.purchased_seconds + additional_seconds > 30 * 86400:
+            raise HTTPException(422, "Total purchased gaming time cannot exceed 30 days")
+        charge = calculate_gaming_charge([
+            ChargeableSegment(additional_seconds, segment.applied_hourly_rate)
+        ]).amount
+        if charge <= 0:
+            raise HTTPException(422, "Extension price must be greater than zero")
+        now = utc_now()
+        if now < segment.started_at or (
+            segment.paused_at is not None and now < segment.paused_at
+        ):
+            raise HTTPException(409, "Server clock moved backwards")
+
+        visit.purchased_seconds += additional_seconds
+        visit.station_subtotal += charge
+        visit.grand_total += charge
+        db.add(Payment(
+            centre_id=centre.id, session_id=visit.id, amount=charge,
+            method=payload.payment_method, payment_type="PAYMENT",
+            status="COMPLETED", idempotency_key=payload.idempotency_key,
+            recorded_at=now,
+        ))
+        db.add(SessionEvent(
+            centre_id=centre.id, session_id=visit.id,
+            event_type="EXTEND",
+            metadata_json={
+                "station_id": station.id,
+                "added_minutes": payload.additional_minutes,
+                "added_amount": str(charge),
+                "payment_method": payload.payment_method,
+                "staff_confirmed_payment": True,
+            },
+            occurred_at=now,
+        ))
+        db.commit()
+        return PrepaidExtensionResult(
+            session_id=visit.id, station_id=station.id,
+            station_code=station.station_code, status=visit.status,
+            added_minutes=payload.additional_minutes,
+            added_charge=charge,
+            total_purchased_seconds=visit.purchased_seconds,
+            total_prepaid_amount=visit.grand_total,
+            payment_method=payload.payment_method,
+        )
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Duplicate payment idempotency key or invalid extension") from None
+    except Exception:
+        db.rollback()
+        raise
