@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>Gaming Arena Manager · Stations</title>
+  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <script src="/static/js/dashboard.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-icon">🎮</div><div><strong>Gaming Arena</strong><small>Manager · Local prototype</small></div></div>
+      <nav aria-label="Main navigation">
+        <a class="nav-item active" href="/" aria-current="page">▦ &nbsp; Stations</a>
+        <span class="nav-item muted">◷ &nbsp; Sessions <em>Coming soon</em></span>
+        <span class="nav-item muted">₹ &nbsp; Billing <em>Coming soon</em></span>
+        <span class="nav-item muted">▤ &nbsp; Reports <em>Coming soon</em></span>
+      </nav>
+      <p class="sidebar-note">Development build · Local computer only.<br>Authentication isn't implemented yet.</p>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div><div class="eyebrow">OVERVIEW / STATIONS</div><h1>Station Management</h1><p>Manage your gaming PCs, PlayStation and Xbox consoles.</p></div>
+        <div class="header-actions"><span id="server-status" class="server-status">Checking server…</span><button id="add-button" class="primary" type="button">+ Add station</button></div>
+      </header>
+      <section class="stats" aria-label="Station summary">
+        <article class="stat"><span>Total stations</span><strong id="total-count">–</strong></article>
+        <article class="stat"><span>Operational</span><strong id="active-count">–</strong></article>
+        <article class="stat"><span>Maintenance</span><strong id="maintenance-count">–</strong></article>
+        <article class="stat"><span>Retired</span><strong id="retired-count">–</strong></article>
+      </section>
+      <section class="station-section">
+        <div class="section-top"><div><h2>Your stations</h2><p>Changes are saved to your local database.</p></div>
+          <div class="filters"><label for="platform-filter" class="visually-hidden">Platform filter</label>
+            <select id="platform-filter"><option value="">All platforms</option><option value="PC">Gaming PC</option><option value="PLAYSTATION">PlayStation</option><option value="XBOX">Xbox</option></select>
+            <button id="refresh-button" class="secondary" type="button">↻ Refresh</button>
+          </div>
+        </div>
+        <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+        <div id="station-grid" class="station-grid" aria-live="polite"><p class="loading">Loading stations…</p></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="station-dialog" aria-labelledby="dialog-title">
+    <form id="station-form">
+      <div class="dialog-head"><h2 id="dialog-title">Add station</h2><button type="button" id="close-dialog" class="icon-button" aria-label="Close">×</button></div>
+      <label>Station code <input name="station_code" required minlength="1" maxlength="40" placeholder="PS5-01"></label>
+      <label>Display name <input name="display_name" required minlength="1" maxlength="100" placeholder="PlayStation 5 - Station 1"></label>
+      <label class="create-only">Platform <select name="platform"><option value="PLAYSTATION">PlayStation</option><option value="PC">Gaming PC</option><option value="XBOX">Xbox</option></select></label>
+      <div class="dialog-actions"><button type="button" id="cancel-dialog" class="secondary">Cancel</button><button class="primary" type="submit" id="save-button">Save station</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
