@@ -44,7 +44,7 @@ class EndedSession(BaseModel):
     hourly_rate: Decimal
     gaming_charge: Decimal
     grand_total: Decimal
-    payment_status: Literal["UNPAID"] = "UNPAID"
+    payment_status: Literal["UNPAID", "RECORDED"] = "UNPAID"
 
 
 class PrepaidQuoteRequest(BaseModel):
@@ -63,3 +63,38 @@ class PrepaidQuote(BaseModel):
     currency: Literal["INR"] = "INR"
     payment_collected: Literal[False] = False
     session_started: Literal[False] = False
+
+
+class PrepaidStartRequest(PrepaidQuoteRequest):
+    payment_method: Literal["CASH", "UPI", "CARD"]
+    payment_confirmed: Literal[True] = Field(
+        description="Staff manually confirms payment already received; not gateway verification"
+    )
+    idempotency_key: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class PrepaidStartedSession(BaseModel):
+    session_id: int
+    station_id: int
+    station_code: str
+    status: Literal["ACTIVE"]
+    billing_mode: Literal["PREPAID"]
+    started_at: datetime
+    duration_minutes: int
+    purchased_seconds: int
+    prepaid_amount: Decimal
+    payment_method: str
+    payment_status: Literal["RECORDED"] = "RECORDED"
+
+
+class PrepaidRemaining(BaseModel):
+    session_id: int
+    station_id: int
+    station_code: str
+    status: str
+    purchased_seconds: int
+    consumed_seconds: int
+    remaining_seconds: int
+    expired: bool
+    prepaid_amount: Decimal
+    server_time: datetime
