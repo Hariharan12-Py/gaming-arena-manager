@@ -1,6 +1,6 @@
 """Start and list *development-only* postpaid sessions.
 
-Deliberately limited: no payment collection, prepaid, transfer or authentication.
+Deliberately limited: no payment-gateway verification, transfer or authentication.
 Access is restricted to the same PC until login/roles are implemented.
 """
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.api.stations import current_centre
 from app.database.session import get_db
-from app.models.core import PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
-from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote
+from app.models.core import Payment, PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
+from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote, PrepaidStartRequest, PrepaidStartedSession, PrepaidRemaining
 from app.services.billing import ChargeableSegment, calculate_gaming_charge
 
 router = APIRouter(prefix="/api/sessions", tags=["Sessions (development only)"])
@@ -175,8 +175,6 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
         )
         if visit is None or station is None or segment is None or visit.status not in ("ACTIVE", "PAUSED"):
             raise HTTPException(409, "Session is not active or is already ending")
-        if visit.billing_mode != "POSTPAID":
-            raise HTTPException(409, "Only postpaid test sessions can be ended currently")
 
         now = utc_now()
         elapsed = now - segment.started_at
@@ -195,22 +193,28 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
         bill = calculate_gaming_charge([
             ChargeableSegment(seconds, segment.applied_hourly_rate)
         ])
+        if visit.billing_mode == "PREPAID":
+            # Purchased minutes are charged at checkout, not charged again at end.
+            # Overtime is informational until an explicit policy is implemented.
+            final_charge = visit.grand_total
+        else:
+            final_charge = bill.amount
 
         segment.total_paused_seconds = paused_seconds
         segment.paused_at = None
         segment.ended_at = now
         segment.billable_seconds = seconds
-        segment.segment_charge = bill.amount
+        segment.segment_charge = final_charge
         visit.ended_at = now
         visit.status = "COMPLETED"  # Gameplay ended; NOT evidence of payment.
-        visit.station_subtotal = bill.amount
-        visit.grand_total = bill.amount
+        visit.station_subtotal = final_charge
+        visit.grand_total = final_charge
         db.add(SessionEvent(
             centre_id=centre.id,
             session_id=visit.id,
             event_type="COMPLETE",
             metadata_json={"station_id": station.id, "billable_seconds": seconds,
-                           "payment_recorded": False},
+                           "payment_recorded": visit.billing_mode == "PREPAID"},
             occurred_at=now,
         ))
         db.commit()
@@ -219,8 +223,8 @@ def end_session(session_id: int, db: Session = Depends(get_db)):
             station_code=station.station_code, status="COMPLETED",
             started_at=segment.started_at, ended_at=now,
             billable_seconds=seconds, hourly_rate=segment.applied_hourly_rate,
-            gaming_charge=bill.amount, grand_total=bill.amount,
-            payment_status="UNPAID",
+            gaming_charge=final_charge, grand_total=final_charge,
+            payment_status="RECORDED" if visit.billing_mode == "PREPAID" else "UNPAID",
         )
     except Exception:
         db.rollback()
@@ -355,4 +359,127 @@ def prepaid_quote(payload: PrepaidQuoteRequest, db: Session = Depends(get_db)):
         duration_minutes=payload.duration_minutes,
         hourly_rate=rate.hourly_rate,
         quoted_amount=price,
+    )
+
+
+@router.post("/prepaid/start", response_model=PrepaidStartedSession,
+             status_code=status.HTTP_201_CREATED)
+def start_prepaid_session(payload: PrepaidStartRequest, db: Session = Depends(get_db)):
+    """Operator-confirmed offline payment + reservation in one DB transaction.
+
+    CASH/UPI/CARD are staff-entered payment methods, not bank verification.
+    Duplicate idempotency keys fail closed with 409 rather than double-recording.
+    """
+    centre = current_centre(db)
+    try:
+        existing_key = db.scalar(select(Payment.id).where(
+            Payment.centre_id == centre.id,
+            Payment.idempotency_key == payload.idempotency_key
+        ))
+        if existing_key is not None:
+            raise HTTPException(409, "Payment idempotency key already used")
+        station = db.scalar(select(Station).where(
+            Station.centre_id == centre.id, Station.id == payload.station_id
+        ).with_for_update())
+        if station is None:
+            raise HTTPException(404, "Station not found")
+        if station.operational_status != "ACTIVE":
+            raise HTTPException(409, "Station is not operational")
+        occupied = db.scalar(select(SessionSegment.id).where(
+            SessionSegment.centre_id == centre.id,
+            SessionSegment.station_id == station.id,
+            SessionSegment.ended_at.is_(None),
+        ).limit(1))
+        if occupied is not None:
+            raise HTTPException(409, "Station is already occupied")
+        now = utc_now()
+        rule = applicable_price(db, centre.id, station, payload.player_count, now)
+        purchased_seconds = payload.duration_minutes * 60
+        charge = calculate_gaming_charge([
+            ChargeableSegment(purchased_seconds, rule.hourly_rate)
+        ]).amount
+        if charge <= 0:
+            raise HTTPException(422, "Free prepaid purchases are not supported by this checkout")
+        visit = VisitSession(
+            centre_id=centre.id, billing_mode="PREPAID", status="ACTIVE",
+            started_at=now, purchased_seconds=purchased_seconds,
+            station_subtotal=charge, grand_total=charge,
+        )
+        db.add(visit)
+        db.flush()
+        db.add(SessionSegment(
+            centre_id=centre.id, session_id=visit.id, station_id=station.id,
+            pricing_rule_id=rule.id, applied_hourly_rate=rule.hourly_rate,
+            player_count=payload.player_count, started_at=now,
+        ))
+        db.add(Payment(
+            centre_id=centre.id, session_id=visit.id, amount=charge,
+            method=payload.payment_method, payment_type="PAYMENT",
+            status="COMPLETED", idempotency_key=payload.idempotency_key,
+            recorded_at=now,
+        ))
+        db.add(SessionEvent(
+            centre_id=centre.id, session_id=visit.id, event_type="START",
+            metadata_json={
+                "station_id": station.id, "player_count": payload.player_count,
+                "prepaid_minutes": payload.duration_minutes,
+                "payment_method": payload.payment_method,
+                "staff_confirmed_payment": True,
+            },
+            occurred_at=now,
+        ))
+        db.commit()
+        return PrepaidStartedSession(
+            session_id=visit.id, station_id=station.id,
+            station_code=station.station_code, status="ACTIVE",
+            billing_mode="PREPAID", started_at=now,
+            duration_minutes=payload.duration_minutes,
+            purchased_seconds=purchased_seconds, prepaid_amount=charge,
+            payment_method=payload.payment_method,
+        )
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Station occupied or duplicate payment idempotency key") from None
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.get("/{session_id}/remaining", response_model=PrepaidRemaining)
+def prepaid_remaining(session_id: int, db: Session = Depends(get_db)):
+    """Server-authoritative countdown snapshot; no auto-stop or extra charge."""
+    centre = current_centre(db)
+    row = db.execute(
+        select(VisitSession, SessionSegment, Station)
+        .join(SessionSegment, (SessionSegment.session_id == VisitSession.id)
+              & (SessionSegment.centre_id == VisitSession.centre_id))
+        .join(Station, (Station.id == SessionSegment.station_id)
+              & (Station.centre_id == SessionSegment.centre_id))
+        .where(VisitSession.centre_id == centre.id,
+               VisitSession.id == session_id,
+               SessionSegment.ended_at.is_(None))
+    ).first()
+    if row is None:
+        raise HTTPException(404, "No open session with this ID")
+    visit, segment, station = row
+    if visit.billing_mode != "PREPAID":
+        raise HTTPException(409, "Only prepaid sessions have purchased time")
+    now = utc_now()
+    if now < segment.started_at:
+        raise HTTPException(409, "Server clock moved backwards")
+    effective_end = segment.paused_at if segment.paused_at is not None else now
+    if effective_end > now or effective_end < segment.started_at:
+        raise HTTPException(409, "Invalid pause timestamp")
+    elapsed = int((effective_end - segment.started_at).total_seconds())
+    consumed = elapsed - segment.total_paused_seconds
+    if consumed < 0:
+        raise HTTPException(409, "Paused time exceeds elapsed gaming time")
+    remaining = max(visit.purchased_seconds - consumed, 0)
+    return PrepaidRemaining(
+        session_id=visit.id, station_id=station.id,
+        station_code=station.station_code, status=visit.status,
+        purchased_seconds=visit.purchased_seconds,
+        consumed_seconds=consumed, remaining_seconds=remaining,
+        expired=remaining == 0, prepaid_amount=visit.grand_total,
+        server_time=now,
     )
