@@ -26,7 +26,7 @@ def utc_now() -> datetime:
 
 class GamingCentre(Base):
     __tablename__ = "gaming_centres"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(150))
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -35,7 +35,7 @@ class GamingCentre(Base):
 
 class User(Base):
     __tablename__ = "users"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(100), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -44,7 +44,7 @@ class User(Base):
 
 class CentreUser(Base):
     __tablename__ = "centre_users"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     role: Mapped[str] = mapped_column(String(20), default="STAFF")
@@ -54,7 +54,7 @@ class CentreUser(Base):
 
 class Station(Base):
     __tablename__ = "stations"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     station_code: Mapped[str] = mapped_column(String(40))
     display_name: Mapped[str] = mapped_column(String(100))
@@ -72,7 +72,7 @@ class Station(Base):
 
 class Customer(Base):
     __tablename__ = "customers"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     name: Mapped[str] = mapped_column(String(120))
     phone_number: Mapped[str | None] = mapped_column(String(25), nullable=True)
@@ -85,7 +85,7 @@ class Customer(Base):
 
 class PricingRule(Base):
     __tablename__ = "pricing_rules"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     station_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     platform: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -106,7 +106,7 @@ class PricingRule(Base):
 
 class VisitSession(Base):
     __tablename__ = "sessions"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     customer_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     previous_session_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -132,7 +132,7 @@ class VisitSession(Base):
 
 class SessionSegment(Base):
     __tablename__ = "session_segments"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     session_id: Mapped[int] = mapped_column(BigInteger)
     station_id: Mapped[int] = mapped_column(BigInteger)
@@ -161,7 +161,7 @@ class SessionSegment(Base):
 
 class SessionEvent(Base):
     __tablename__ = "session_events"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     session_id: Mapped[int] = mapped_column(BigInteger)
     actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
@@ -175,7 +175,7 @@ class SessionEvent(Base):
 
 class Shift(Base):
     __tablename__ = "shifts"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     opened_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
@@ -189,7 +189,7 @@ class Shift(Base):
 
 class Payment(Base):
     __tablename__ = "payments"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     session_id: Mapped[int] = mapped_column(BigInteger)
     shift_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -210,7 +210,7 @@ class Payment(Base):
 
 class Refund(Base):
     __tablename__ = "refunds"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     payment_id: Mapped[int] = mapped_column(BigInteger)
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))
@@ -226,7 +226,7 @@ class Refund(Base):
 
 class Addon(Base):
     __tablename__ = "addons_catalog"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     item_name: Mapped[str] = mapped_column(String(120))
     current_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
@@ -239,7 +239,7 @@ class Addon(Base):
 
 class SessionAddon(Base):
     __tablename__ = "session_addons"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     session_id: Mapped[int] = mapped_column(BigInteger)
     addon_id: Mapped[int] = mapped_column(BigInteger)
@@ -256,7 +256,7 @@ class SessionAddon(Base):
 
 class Expense(Base):
     __tablename__ = "expenses"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     shift_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     description: Mapped[str] = mapped_column(String(255))
@@ -270,7 +270,7 @@ class Expense(Base):
 
 class ActivityLog(Base):
     __tablename__ = "activity_logs"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
     centre_id: Mapped[int] = mapped_column(ForeignKey("gaming_centres.id"))
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     action: Mapped[str] = mapped_column(String(100))
