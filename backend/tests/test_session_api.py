@@ -156,3 +156,40 @@ def test_resume_unknown_and_invalid_transitions(client):
     monkeypatch.setattr(session_api, "utc_now", lambda: start - timedelta(minutes=1))
     assert api.post(f"/api/sessions/{sid}/resume").status_code == 409
     assert api.get("/api/sessions/active").json()[0]["status"] == "PAUSED"
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [
+    (30, "40.00"),
+    (60, "80.00"),
+    (75, "100.00"),
+    (1, "1.33"),
+])
+def test_prepaid_price_quote(client, minutes, expected):
+    api, _, _ = client
+    response = api.post("/api/sessions/prepaid/quote", json={
+        "station_id": 1, "player_count": 1, "duration_minutes": minutes,
+    })
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert Decimal(data["quoted_amount"]) == Decimal(expected)
+    assert data["currency"] == "INR"
+    assert data["payment_collected"] is False
+    assert data["session_started"] is False
+    assert api.get("/api/sessions/active").json() == []
+
+
+def test_prepaid_quote_rejects_invalid_duration_and_occupied_station(client):
+    api, _, _ = client
+    assert api.post("/api/sessions/prepaid/quote", json={
+        "station_id": 1, "duration_minutes": 0
+    }).status_code == 422
+    assert api.post("/api/sessions/prepaid/quote", json={
+        "station_id": 1, "duration_minutes": 1441
+    }).status_code == 422
+    assert api.post("/api/sessions/prepaid/quote", json={
+        "station_id": 99999, "duration_minutes": 30
+    }).status_code == 404
+    assert api.post("/api/sessions/start", json={"station_id": 1}).status_code == 201
+    assert api.post("/api/sessions/prepaid/quote", json={
+        "station_id": 1, "duration_minutes": 30
+    }).status_code == 409
