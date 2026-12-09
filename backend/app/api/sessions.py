@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.stations import current_centre
 from app.database.session import get_db
 from app.models.core import PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
-from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession
+from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote
 from app.services.billing import ChargeableSegment, calculate_gaming_charge
 
 router = APIRouter(prefix="/api/sessions", tags=["Sessions (development only)"])
@@ -319,3 +319,40 @@ def resume_session(session_id: int, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         raise
+
+
+@router.post("/prepaid/quote", response_model=PrepaidQuote)
+def prepaid_quote(payload: PrepaidQuoteRequest, db: Session = Depends(get_db)):
+    """Compute a prepaid price without starting a session or recording payment.
+
+    A quote is informational: checkout must atomically revalidate station and
+    pricing, collect/record payment and reserve the station in a later milestone.
+    """
+    centre = current_centre(db)
+    station = db.scalar(select(Station).where(
+        Station.centre_id == centre.id, Station.id == payload.station_id
+    ))
+    if station is None:
+        raise HTTPException(404, "Station not found")
+    if station.operational_status != "ACTIVE":
+        raise HTTPException(409, "Station is not operational")
+    occupied = db.scalar(select(SessionSegment.id).where(
+        SessionSegment.centre_id == centre.id,
+        SessionSegment.station_id == station.id,
+        SessionSegment.ended_at.is_(None),
+    ).limit(1))
+    if occupied is not None:
+        raise HTTPException(409, "Station is already occupied")
+    rate = applicable_price(db, centre.id, station, payload.player_count, utc_now())
+    seconds = payload.duration_minutes * 60
+    price = calculate_gaming_charge([
+        ChargeableSegment(seconds, rate.hourly_rate)
+    ]).amount
+    return PrepaidQuote(
+        station_id=station.id,
+        station_code=station.station_code,
+        player_count=payload.player_count,
+        duration_minutes=payload.duration_minutes,
+        hourly_rate=rate.hourly_rate,
+        quoted_amount=price,
+    )
