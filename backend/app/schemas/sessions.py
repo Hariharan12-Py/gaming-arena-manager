@@ -31,3 +31,17 @@ class SessionSummary(BaseModel):
     started_at: datetime
     hourly_rate: Decimal
     player_count: int
+
+
+class EndedSession(BaseModel):
+    session_id: int
+    station_id: int
+    station_code: str
+    status: Literal["COMPLETED"]
+    started_at: datetime
+    ended_at: datetime
+    billable_seconds: int
+    hourly_rate: Decimal
+    gaming_charge: Decimal
+    grand_total: Decimal
+    payment_status: Literal["UNPAID"] = "UNPAID"
