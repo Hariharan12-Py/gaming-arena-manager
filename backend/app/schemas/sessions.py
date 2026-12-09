@@ -98,3 +98,25 @@ class PrepaidRemaining(BaseModel):
     expired: bool
     prepaid_amount: Decimal
     server_time: datetime
+
+
+class PrepaidExtensionRequest(BaseModel):
+    additional_minutes: int = Field(ge=1, le=1440)
+    payment_method: Literal["CASH", "UPI", "CARD"]
+    payment_confirmed: Literal[True] = Field(
+        description="Staff confirms actual receipt; not verified with payment provider"
+    )
+    idempotency_key: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class PrepaidExtensionResult(BaseModel):
+    session_id: int
+    station_id: int
+    station_code: str
+    status: Literal["ACTIVE", "PAUSED"]
+    added_minutes: int
+    added_charge: Decimal
+    total_purchased_seconds: int
+    total_prepaid_amount: Decimal
+    payment_method: str
+    payment_status: Literal["RECORDED"] = "RECORDED"
