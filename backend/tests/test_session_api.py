@@ -96,3 +96,63 @@ def test_clock_moved_backwards_does_not_generate_negative_bill(client):
     bad_end = api.post(f"/api/sessions/{sid}/end")
     assert bad_end.status_code == 409
     assert len(api.get("/api/sessions/active").json()) == 1
+
+
+def test_pause_resume_excludes_break_and_reserves_station(client):
+    api, start, monkeypatch = client
+    payload = {"station_id": 1}
+    response = api.post("/api/sessions/start", json=payload)
+    assert response.status_code == 201, response.text
+    sid = response.json()["session_id"]
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=30))
+    paused = api.post(f"/api/sessions/{sid}/pause")
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["status"] == "PAUSED"
+    assert api.post(f"/api/sessions/{sid}/pause").status_code == 409
+
+    # Paused sessions still hold a protected, open station segment.
+    assert api.post("/api/sessions/start", json=payload).status_code == 409
+    active = api.get("/api/sessions/active")
+    assert active.status_code == 200
+    assert active.json()[0]["status"] == "PAUSED"
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=40))
+    resumed = api.post(f"/api/sessions/{sid}/resume")
+    assert resumed.status_code == 200, resumed.text
+    assert api.post(f"/api/sessions/{sid}/resume").status_code == 409
+
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=60))
+    finished = api.post(f"/api/sessions/{sid}/end")
+    assert finished.status_code == 200, finished.text
+    result = finished.json()
+    assert result["billable_seconds"] == 3000
+    assert Decimal(result["grand_total"]) == Decimal("66.67")
+    assert api.post("/api/sessions/start", json=payload).status_code == 201
+
+
+def test_end_while_paused_excludes_ongoing_pause(client):
+    api, start, monkeypatch = client
+    created = api.post("/api/sessions/start", json={"station_id": 1})
+    sid = created.json()["session_id"]
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=20))
+    assert api.post(f"/api/sessions/{sid}/pause").status_code == 200
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=70))
+    ended = api.post(f"/api/sessions/{sid}/end")
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["billable_seconds"] == 1200
+    assert Decimal(ended.json()["grand_total"]) == Decimal("26.67")
+
+
+def test_resume_unknown_and_invalid_transitions(client):
+    api, start, monkeypatch = client
+    assert api.post("/api/sessions/999999/pause").status_code == 404
+    assert api.post("/api/sessions/999999/resume").status_code == 404
+    created = api.post("/api/sessions/start", json={"station_id": 1})
+    sid = created.json()["session_id"]
+    assert api.post(f"/api/sessions/{sid}/resume").status_code == 409
+    monkeypatch.setattr(session_api, "utc_now", lambda: start + timedelta(minutes=1))
+    assert api.post(f"/api/sessions/{sid}/pause").status_code == 200
+    monkeypatch.setattr(session_api, "utc_now", lambda: start - timedelta(minutes=1))
+    assert api.post(f"/api/sessions/{sid}/resume").status_code == 409
+    assert api.get("/api/sessions/active").json()[0]["status"] == "PAUSED"
