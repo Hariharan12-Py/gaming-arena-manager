@@ -1,6 +1,6 @@
 """Verify SQLAlchemy can compile and create the draft schema in temporary SQLite.
 
-Run from backend/: python scripts/check_schema.py
+Run from backend/: python -m scripts.check_schema
 This never touches the shop's database and does not replace migration tests.
 """
 
