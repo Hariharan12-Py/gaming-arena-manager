@@ -45,3 +45,30 @@ python -m alembic upgrade head
 ```
 
 Expect **31 tests**, if all code passes. The next Alembic revision is `9b2f15c4d631` after pause tracking `7a91c83bd0e2`. Run database migration **only after tests pass** and verify the current revision first. This migration adds one nonnegative integer column to sessions; it does not delete old rows. Keep a database backup before migration if any non-demo records exist.
+
+
+## Milestone 3: Extend purchased time
+
+`POST /api/sessions/{session_id}/extend` adds paid playing minutes to an existing ACTIVE or PAUSED PREPAID session, preserving station allocation and the same session ID.
+
+Example:
+```json
+{
+  "additional_minutes": 30,
+  "payment_method": "UPI",
+  "payment_confirmed": true,
+  "idempotency_key": "extension-test-12345"
+}
+```
+
+- The extension price uses the **original snapshotted hourly rate** from the playing segment, not a newly changed price rule.
+- Staff must have independently verified receipt; `payment_confirmed` is **not** payment-provider verification.
+- In a single database transaction, the endpoint increments `purchased_seconds`, adds the extension charge to session totals, records an additional Payment, and logs an EXTEND event.
+- Each attempt needs a distinct idempotency key. Reusing one fails with 409 (no additional charge/time). This is deliberately fail-closed, not a replay of a success response.
+- The allowed extension is 1 to 1440 minutes; total purchased time is capped at 30 days.
+- Paused sessions stay paused; their remaining balance rises without consuming minutes. Expired sessions with open segments can also be extended, but time may continue consuming immediately once resumed or while ACTIVE.
+- Ending a prepaid session retains the summed prepaid amount, rather than charging for elapsed time again.
+- The endpoint is local development only, without staff authentication or real bank/gateway reconciliation.
+- No migration required for extension because `purchased_seconds`, payments, and events are already in the schema.
+
+Run `python -m pytest tests/test_billing.py tests/test_session_api.py -q`; **34 passing tests expected** if the environment matches the previous 31-test milestone.
