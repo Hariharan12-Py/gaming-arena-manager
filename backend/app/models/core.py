@@ -142,6 +142,8 @@ class SessionSegment(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     billable_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    total_paused_seconds: Mapped[int] = mapped_column(Integer, default=0)
     segment_charge: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
     open_station_guard: Mapped[int | None] = mapped_column(
         BigInteger, Computed("CASE WHEN ended_at IS NULL THEN station_id ELSE NULL END", persisted=True)
@@ -155,7 +157,7 @@ class SessionSegment(Base):
         ForeignKeyConstraint(["centre_id", "pricing_rule_id"], ["pricing_rules.centre_id", "pricing_rules.id"]),
         UniqueConstraint("centre_id", "open_station_guard"),
         UniqueConstraint("centre_id", "open_session_guard"),
-        CheckConstraint("player_count >= 1 AND applied_hourly_rate >= 0 AND billable_seconds >= 0 AND segment_charge >= 0"),
+        CheckConstraint("player_count >= 1 AND applied_hourly_rate >= 0 AND billable_seconds >= 0 AND total_paused_seconds >= 0 AND segment_charge >= 0"),
     )
 
 
