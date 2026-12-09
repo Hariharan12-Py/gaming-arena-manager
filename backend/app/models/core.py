@@ -115,6 +115,7 @@ class VisitSession(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     planned_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    purchased_seconds: Mapped[int] = mapped_column(Integer, default=0)
     station_subtotal: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
     addons_subtotal: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
