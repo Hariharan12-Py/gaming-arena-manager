@@ -33,6 +33,7 @@ Status means **development proof-of-concept** unless specifically marked release
 - [ ] UI/UX overhaul with Claude after functional backend; live station dashboard.
 - [ ] One-click Windows installer, database service management, backup/restore and offline/LAN hardening.
 - [ ] Integration tests, security review and pilot centre testing.
+- [ ] Offline Ed25519 licensing: 14-day trial, ₹200/month, manual .gam renewals. **Deferred until after free pilot and Windows installer; see [offline licensing specification](offline-licensing-spec.md).**
 - [ ] **LAST: PC ↔ console station transfer** (explicit user decision).
 
 ## Design decisions
