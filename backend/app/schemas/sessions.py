@@ -95,6 +95,10 @@ class PrepaidRemaining(BaseModel):
     purchased_seconds: int
     consumed_seconds: int
     remaining_seconds: int
+    raw_remaining_seconds: int
+    overtime_seconds: int
+    alert_state: Literal["NONE", "NORMAL", "EXPIRING_SOON", "EXPIRED"]
+    warning_level: Literal["NONE", "FIVE_MINUTES", "ONE_MINUTE", "EXPIRED"]
     expired: bool
     prepaid_amount: Decimal
     server_time: datetime
