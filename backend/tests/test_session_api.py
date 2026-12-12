@@ -341,3 +341,50 @@ def test_prepaid_extension_rejects_unconfirmed_or_postpaid(client):
     assert api.post(f"/api/sessions/{sid}/extend", json={
         **request, "additional_minutes": 0
     }).status_code == 422
+
+
+def test_remaining_api_alert_boundaries_pause_and_post_expiry_topup(client):
+    api, base, monkeypatch = client
+    created = api.post("/api/sessions/prepaid/start", json={
+        "station_id": 1, "duration_minutes": 30, "payment_method": "CASH",
+        "payment_confirmed": True, "idempotency_key": "alert-start-001",
+    })
+    assert created.status_code == 201, created.text
+    sid = created.json()["session_id"]
+
+    def snapshot(after_seconds):
+        monkeypatch.setattr(
+            session_api, "utc_now",
+            lambda: base + timedelta(seconds=after_seconds),
+        )
+        response = api.get(f"/api/sessions/{sid}/remaining")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert snapshot(1499)["alert_state"] == "NORMAL"     # 301 left
+    assert snapshot(1500)["warning_level"] == "FIVE_MINUTES"
+    assert snapshot(1740)["warning_level"] == "ONE_MINUTE"
+    assert snapshot(1800)["alert_state"] == "EXPIRED"
+    overdue = snapshot(1860)
+    assert overdue["remaining_seconds"] == 0
+    assert overdue["raw_remaining_seconds"] == -60
+    assert overdue["overtime_seconds"] == 60
+
+    # An extra 30 minutes absorbs the 60 seconds of overdue gameplay.
+    extended = api.post(f"/api/sessions/{sid}/extend", json={
+        "additional_minutes": 30, "payment_method": "CASH",
+        "payment_confirmed": True, "idempotency_key": "alert-topup-002",
+    })
+    assert extended.status_code == 200, extended.text
+    after = snapshot(1860)
+    assert after["raw_remaining_seconds"] == 1740
+    assert after["remaining_seconds"] == 1740
+    assert after["overtime_seconds"] == 0
+    assert after["alert_state"] == "NORMAL"
+
+    paused = api.post(f"/api/sessions/{sid}/pause")
+    assert paused.status_code == 200, paused.text
+    paused_snapshot = snapshot(4000)
+    assert paused_snapshot["remaining_seconds"] == 1740
+    assert paused_snapshot["alert_state"] == "NONE"
+    assert paused_snapshot["warning_level"] == "NONE"
