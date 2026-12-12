@@ -152,3 +152,70 @@ document.querySelector("#cancel-dialog").addEventListener("click", () => dialog.
 document.querySelector("#refresh-button").addEventListener("click", refresh);
 platformFilter.addEventListener("change", render);
 refresh();
+
+
+// Development monitor: server owns all prepaid timing and warning states.
+// This polls, never subtracts time locally or auto-ends a console session.
+let alertPolling = false;
+const alertGrid = document.querySelector("#prepaid-alert-grid");
+const alertStatus = document.querySelector("#alert-status");
+
+async function refreshPrepaidAlerts() {
+  if (alertPolling || document.hidden) return;
+  alertPolling = true;
+  try {
+    const sessions = await api("/api/sessions/active");
+    const snapshots = await Promise.all(sessions.map(async session => {
+      // Existing active-sessions endpoint includes postpaid too.
+      // A 409 means no purchased time and should not be displayed here.
+      const response = await fetch("/api/sessions/" + session.session_id + "/remaining", {cache: "no-store"});
+      if (response.status === 409 || response.status === 404) return null;
+      if (!response.ok) throw new Error("Balance refresh failed (HTTP " + response.status + ")");
+      return response.json();
+    }));
+    const prepaid = snapshots.filter(Boolean);
+    alertGrid.replaceChildren();
+    alertStatus.textContent = prepaid.length
+      ? "Monitoring " + prepaid.length + " prepaid session(s) · updated from server"
+      : "No active prepaid sessions";
+    for (const balance of prepaid) {
+      const card = document.createElement("article");
+      const state = balance.alert_state;
+      card.className = "alert-card " + state;
+      const head = document.createElement("div");
+      head.className = "alert-card-head";
+      const title = document.createElement("strong");
+      title.textContent = balance.station_code + " · Session #" + balance.session_id;
+      const flag = document.createElement("span");
+      flag.className = "alert-label";
+      flag.textContent = balance.status === "PAUSED" ? "PAUSED" :
+        state === "EXPIRED" ? "EXPIRED" :
+        balance.warning_level === "ONE_MINUTE" ? "1 MIN LEFT" :
+        state === "EXPIRING_SOON" ? "5 MIN WARNING" : "PLAYING";
+      head.append(title, flag);
+      const countdown = document.createElement("p");
+      countdown.className = "alert-countdown";
+      const seconds = balance.overtime_seconds > 0 ? balance.overtime_seconds : balance.remaining_seconds;
+      countdown.textContent = (balance.overtime_seconds > 0 ? "Overtime + " : "Remaining ") +
+        String(Math.floor(seconds / 3600)).padStart(2, "0") + ":" +
+        String(Math.floor((seconds % 3600) / 60)).padStart(2, "0") + ":" +
+        String(seconds % 60).padStart(2, "0");
+      const detail = document.createElement("small");
+      detail.textContent = "Purchased ₹" + balance.prepaid_amount +
+        " · " + (balance.status === "PAUSED" ? "Timer paused" :
+        state === "EXPIRED" ? "Ask staff to end or extend the session" : "Server-calculated balance");
+      card.append(head, countdown, detail);
+      alertGrid.append(card);
+    }
+  } catch (error) {
+    alertStatus.textContent = "Prepaid alerts unavailable: " + error.message;
+    alertGrid.replaceChildren();
+  } finally {
+    alertPolling = false;
+  }
+}
+refreshPrepaidAlerts();
+setInterval(refreshPrepaidAlerts, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshPrepaidAlerts();
+});
