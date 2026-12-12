@@ -16,11 +16,11 @@ Status means **development proof-of-concept** unless specifically marked release
 - [x] Demonstrated session #3 with 3600 purchased seconds and ₹80 prepaid total.
 
 ## Next session: 2026-12-10 — expiry alert milestone
-- [ ] Add server-derived warning levels at <= 5 min, <= 1 min, and expired.
-- [ ] Make live dashboard reflect warning levels for ACTIVE and PAUSED prepaid sessions.
-- [ ] Show remaining time and last-refreshed state without client-side authority.
-- [ ] Add deterministic boundary tests, including paused/expired sessions and reloads.
-- [ ] Confirm operator can end expired session safely, without double charging.
+- [x] Add server-derived warning levels at <= 5 min, <= 1 min, and expired.
+- [x] Add temporary dashboard warning cards for ACTIVE and PAUSED prepaid sessions (15-second server polling).
+- [x] Show remaining time and server-refreshed balance without client-side authority.
+- [x] Add deterministic boundary tests, including paused/expired sessions and top-ups; browser reload behavior to smoke-test manually.
+- [ ] Confirm manually on MySQL: end expired session safely, without double charging.
 
 ## Remaining backlog, in priority order
 - [ ] Complete payment management: postpaid settlements, cash/UPI/card/split, refunds, idempotency, reconciliation.
@@ -61,3 +61,14 @@ python -m pytest tests/test_billing.py tests/test_session_api.py -q
 ```
 
 Next development task: expiry alerts and dashboard status. **Do not begin station transfer work.**
+
+
+## Day 2 implementation checkpoint (committed; pending local verification)
+- New `app/services/prepaid_alerts.py` computes `NORMAL`, `EXPIRING_SOON`, `EXPIRED` and `NONE`, including 5-minute and 1-minute warning levels.
+- `GET /api/sessions/{session_id}/remaining` adds `raw_remaining_seconds`, `overtime_seconds`, `alert_state`, and `warning_level`. Existing `remaining_seconds` stays clamped at zero.
+- Paused sessions return `alert_state=NONE` and preserve remaining time; expired paused sessions still have `expired=true` for accounting.
+- Expired active sessions can be extended; new purchased seconds absorb existing overtime.
+- Temporary dashboard displays prepaid warning cards and polls server every 15 seconds; **no audible notification yet** to avoid repeated sounds and autoplay problems.
+- New unit + API boundary tests. Expected test count: **48** (34 previous + 14 new), pending developer verification.
+- No migration required.
+- Still localhost-only and unauthenticated: never expose port 8000 to gaming café LAN.
