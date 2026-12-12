@@ -13,6 +13,7 @@ from app.database.session import get_db
 from app.models.core import Payment, PricingRule, SessionEvent, SessionSegment, Station, VisitSession, utc_now
 from app.schemas.sessions import StartSessionRequest, StartedSession, SessionSummary, EndedSession, PrepaidQuoteRequest, PrepaidQuote, PrepaidStartRequest, PrepaidStartedSession, PrepaidRemaining, PrepaidExtensionRequest, PrepaidExtensionResult
 from app.services.billing import ChargeableSegment, calculate_gaming_charge
+from app.services.prepaid_alerts import calculate_prepaid_time_state
 
 router = APIRouter(prefix="/api/sessions", tags=["Sessions (development only)"])
 
@@ -474,13 +475,19 @@ def prepaid_remaining(session_id: int, db: Session = Depends(get_db)):
     consumed = elapsed - segment.total_paused_seconds
     if consumed < 0:
         raise HTTPException(409, "Paused time exceeds elapsed gaming time")
-    remaining = max(visit.purchased_seconds - consumed, 0)
+    time_state = calculate_prepaid_time_state(
+        visit.purchased_seconds, consumed, visit.status
+    )
     return PrepaidRemaining(
         session_id=visit.id, station_id=station.id,
         station_code=station.station_code, status=visit.status,
         purchased_seconds=visit.purchased_seconds,
-        consumed_seconds=consumed, remaining_seconds=remaining,
-        expired=remaining == 0, prepaid_amount=visit.grand_total,
+        consumed_seconds=consumed, remaining_seconds=time_state.remaining_seconds,
+        raw_remaining_seconds=time_state.raw_remaining_seconds,
+        overtime_seconds=time_state.overtime_seconds,
+        alert_state=time_state.alert_state,
+        warning_level=time_state.warning_level,
+        expired=time_state.expired, prepaid_amount=visit.grand_total,
         server_time=now,
     )
 
